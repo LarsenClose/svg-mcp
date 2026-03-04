@@ -182,7 +182,9 @@ export function describeSvg(tree: INode): string {
 }
 
 function countElementTypes(node: INode, counts: Map<string, number>): void {
-  counts.set(node.name, (counts.get(node.name) ?? 0) + 1);
+  if (node.name && node.type === "element") {
+    counts.set(node.name, (counts.get(node.name) ?? 0) + 1);
+  }
   for (const child of node.children ?? []) {
     countElementTypes(child, counts);
   }

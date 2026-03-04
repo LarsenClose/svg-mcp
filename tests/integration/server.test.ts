@@ -824,4 +824,177 @@ describe("MCP Server Integration", () => {
     >;
     expect(afterParsed.svg).toBe(beforeSvg);
   });
+
+  // ─── Smoke test: full workflow ────────────────────────────────────────────
+
+  describe("smoke: full create -> edit -> optimize -> render -> diff -> get workflow", () => {
+    it("exercises the complete tool pipeline end-to-end", async () => {
+      const smokeServer = createServer();
+      const [sClientTransport, sServerTransport] =
+        InMemoryTransport.createLinkedPair();
+      await smokeServer.connect(sServerTransport);
+      const sc = new Client({ name: "smoke", version: "1.0.0" });
+      await sc.connect(sClientTransport);
+
+      try {
+        // 1. Create
+        const createResult = await sc.callTool({
+          name: "svg_create",
+          arguments: {
+            svg: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200"><rect id="bg" x="0" y="0" width="200" height="200" fill="#f0f0f0" /><circle id="c1" cx="100" cy="100" r="50" fill="blue" /><text id="label" x="100" y="105" text-anchor="middle" font-size="16" fill="white">Hello</text></svg>',
+          },
+        });
+        expect(createResult.isError).toBeFalsy();
+        const createParsed = JSON.parse(
+          (createResult.content as Array<{ type: string; text: string }>)[0]
+            .text,
+        );
+        expect(createParsed.metrics.byteCount).toBeGreaterThan(0);
+        expect(createParsed.description).toContain("SVG");
+
+        // 2. Edit: change fill, text, add element
+        const editResult = await sc.callTool({
+          name: "svg_edit",
+          arguments: {
+            operations: [
+              {
+                op: "setAttribute",
+                selector: "#c1",
+                attribute: "fill",
+                value: "crimson",
+              },
+              { op: "setTextContent", selector: "#label", text: "World" },
+              {
+                op: "addElement",
+                parentSelector: "svg",
+                element: "rect",
+                attributes: {
+                  x: "10",
+                  y: "10",
+                  width: "30",
+                  height: "30",
+                  fill: "gold",
+                  id: "badge",
+                },
+              },
+            ],
+          },
+        });
+        expect(editResult.isError).toBeFalsy();
+        const editParsed = JSON.parse(
+          (editResult.content as Array<{ type: string; text: string }>)[0].text,
+        );
+        expect(editParsed.operationsApplied).toBe(3);
+
+        // 3. Verify edits via svg_get
+        const getResult1 = await sc.callTool({
+          name: "svg_get",
+          arguments: {},
+        });
+        const svg1 = JSON.parse(
+          (getResult1.content as Array<{ type: string; text: string }>)[0].text,
+        ).svg as string;
+        expect(svg1).toContain("crimson");
+        expect(svg1).toContain("World");
+        expect(svg1).toContain('id="badge"');
+        expect(svg1).not.toContain("Hello");
+
+        // 4. Optimize
+        const optResult = await sc.callTool({
+          name: "svg_optimize",
+          arguments: { preset: "default" },
+        });
+        expect(optResult.isError).toBeFalsy();
+        const optParsed = JSON.parse(
+          (optResult.content as Array<{ type: string; text: string }>)[0].text,
+        );
+        expect(optParsed.after.bytes).toBeLessThanOrEqual(
+          optParsed.before.bytes,
+        );
+
+        // 5. Render
+        const renderResult = await sc.callTool({
+          name: "svg_render",
+          arguments: { width: 400 },
+        });
+        expect(renderResult.isError).toBeFalsy();
+        const renderBlock = (
+          renderResult.content as Array<{
+            type: string;
+            data?: string;
+            mimeType?: string;
+          }>
+        )[0];
+        expect(renderBlock.type).toBe("image");
+        expect(renderBlock.mimeType).toBe("image/png");
+        expect(renderBlock.data!.length).toBeGreaterThan(0);
+
+        // 6. Diff against modified version
+        const getResult2 = await sc.callTool({
+          name: "svg_get",
+          arguments: {},
+        });
+        const currentSvg = JSON.parse(
+          (getResult2.content as Array<{ type: string; text: string }>)[0].text,
+        ).svg as string;
+        // SVGO converts crimson -> #dc143c
+        const modified = currentSvg.replace("#dc143c", "green");
+        expect(modified).not.toBe(currentSvg); // sanity check
+
+        const diffResult = await sc.callTool({
+          name: "svg_diff",
+          arguments: { svgB: modified },
+        });
+        expect(diffResult.isError).toBeFalsy();
+        const diffParsed = JSON.parse(
+          (diffResult.content as Array<{ type: string; text: string }>)[0].text,
+        );
+        expect(diffParsed.structural.length).toBeGreaterThan(0);
+        expect(diffParsed.visualDiffPercent).toBeGreaterThan(0);
+
+        // 7. Sanitization
+        const xssResult = await sc.callTool({
+          name: "svg_create",
+          arguments: {
+            svg: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><script>alert(1)</script><rect onclick="bad()" width="50" height="50"/></svg>',
+          },
+        });
+        expect(xssResult.isError).toBeFalsy();
+        const xssGet = await sc.callTool({
+          name: "svg_get",
+          arguments: {},
+        });
+        const sanitized = JSON.parse(
+          (xssGet.content as Array<{ type: string; text: string }>)[0].text,
+        ).svg as string;
+        expect(sanitized).not.toContain("script");
+        expect(sanitized).not.toContain("onclick");
+
+        // 8. Template
+        const tmplResult = await sc.callTool({
+          name: "svg_create",
+          arguments: {
+            template: "flow-chart",
+            params: { direction: "LR", nodeCount: "3" },
+          },
+        });
+        expect(tmplResult.isError).toBeFalsy();
+
+        // 9. Analyze with tree
+        const analyzeResult = await sc.callTool({
+          name: "svg_analyze",
+          arguments: { includeTree: true },
+        });
+        expect(analyzeResult.isError).toBeFalsy();
+        const analyzeParsed = JSON.parse(
+          (analyzeResult.content as Array<{ type: string; text: string }>)[0]
+            .text,
+        );
+        expect(analyzeParsed.tree).toBeDefined();
+        expect(analyzeParsed.description).toContain("SVG");
+      } finally {
+        await sc.close();
+      }
+    });
+  });
 });
