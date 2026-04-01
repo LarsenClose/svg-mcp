@@ -46,7 +46,7 @@
     "node": ">=20"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.27.1",
+    "@modelcontextprotocol/sdk": "^1.29.0",
     "@resvg/resvg-js": "^2.6.2",
     "isomorphic-dompurify": "^2.22.0",
     "pixelmatch": "^7.0.0",
